@@ -10,7 +10,7 @@ from pvrecorder import PvRecorder
 
 required_vars = ["WIIM_IP", "TV_IP", "TV_MAC", "LOX_IP", "LOX_UDP_PORT", "LOX_USER", "LOX_PASS", "IP_BINDING",
                  "SERVER_UDP_PORT", "BEEP_DETECTED", "BEEP_START", "BEEP_END", "SINK_VOL", "MIC_VOL",
-                 "THRESHOLD_LOW", "THRESHOLD_HIGH"]
+                 "THRESHOLD_LOW", "THRESHOLD_HIGH", "FUZZY_SCORE"]
 ALEXA_MUTED = False
 
 def check_udp_port_available() -> bool:

@@ -275,6 +275,8 @@ def transcribe_google_cloud(audio_data_int16):
 
 # Verifies candidate wake-word audio using local Faster-Whisper.
 def verify_alexa_local(audio_buffer_int16) -> bool:
+    cfg = get_config()
+    FUZZY_SCORE = int(cfg.get("FUZZY_SCORE"))
     try:
         audio_data_float32 = audio_buffer_int16.astype(np.float32) / 32768.0
         # print(f"🔍 [Local Verification Input]: {audio_data_float32}")
@@ -284,9 +286,9 @@ def verify_alexa_local(audio_buffer_int16) -> bool:
                     beam_size=1,
                     best_of=1,
                     temperature=0,
-                    rep_penalty=1.2, # 1. Stop Whisper from repeating words infinitely
-                    vad_filter=True,  # 2. Ignore pure silence/TV noise
-                    initial_prompt="Alexa" # 3. Keep initial prompt minimal
+                    repetition_penalty=1.2, # Stop Whisper from repeating words infinitely
+                    vad_filter=False,       # CRITICAL: Keep False for short 1.5s wake-word snippets!
+                    initial_prompt="Alexa, Aleksa, Aleks"  # Biases Faster-Whisper toward phonetic wake words
                 )
         transcript = "".join([s.text for s in segments]).strip()
         if not transcript:
@@ -298,10 +300,10 @@ def verify_alexa_local(audio_buffer_int16) -> bool:
             print(f"🔍 [Local Stage Verification]: Hallucination detected ({len(words)} words) -> Rejected")
             return False
         # valid_roots = ["alex", "aleks", "alecs", "alek", "alec", "olex", "oleks", "lexa", "leksa", "lexi"]
-        valid_roots = ["alexa", "aleksa", "aleks", "alecs", "alec"]
-        root_matched = any(w in valid_roots for w in words)
+        valid_roots = ["alexa", "aleksa", "aleks", "alecs", "alex", "alec"]
+        root_matched = any(w in valid_roots for w in words) or any(any(root in w for root in valid_roots) for w in words)
         fuzzy_score = max(fuzz.ratio("alexa", clean_text), fuzz.ratio("aleksa", clean_text))
-        is_confirmed = root_matched or (fuzzy_score >= 68)
+        is_confirmed = root_matched or (fuzzy_score >= FUZZY_SCORE)
         print(f"🔍 [Local Stage Verification]: Spoken: '{transcript}' | Clean: '{clean_text}' | Roots Matched: {root_matched} | Fuzzy: {fuzzy_score}% -> Confirmed: {is_confirmed}")
         return is_confirmed
     except Exception as err:

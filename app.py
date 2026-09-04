@@ -111,7 +111,7 @@ def main():
                 else:                               # Instead of consecutive_matches = 0, decay slowly!                           
                     consecutive_matches = max(0, consecutive_matches - 1)     # new decay
                 if consecutive_matches >= REQUIRED_CONSECUTIVE_FRAMES:        # new adjusting sensitivity
-                    util.beep_detected()  # xxx FOR: wake word sensitivity testing xxx
+                    util.beep_detected()  # <<=== xxx FOR: wake word sensitivity testing xxx
                     consecutive_matches = 0
                     should_trigger = False
                     if prob >= THRESHOLD_HIGH:
@@ -125,12 +125,29 @@ def main():
                             if should_trigger: print(f"DETECTED: ALEXA - ✅ Verified! Launching Whisper...")
                         else:
                             should_trigger = False
-                        
+                    
+                    audio_ring_buffer.clear() # 4.9.26 Clear audio ring buffer & reset internal openWakeWord model memory
+                    model.reset()             # 4.9.26 Wipes openWakeWord internal probability history!
+                    # 4.9.26 Drain any stale frames that accumulated in pvrecorder hardware buffer while model was transcribing
+                    try:
+                        recorder.stop()
+                        recorder.start()
+                    except Exception:
+                        pass
+        
                     if should_trigger:
-                        audio_ring_buffer.clear()
+                        audio_ring_buffer.clear()     # 4.9.26 xxxx MOZNA TAKY ZRUSIT xxxx
                         whisper(USE_CLOUD_VERIFY)
                         # Reset openWakeWord model state
                         model = Model(wakeword_model_paths=[MODEL_PATH])
+                        
+                        # # 4.9.26 Flush hardware recorder again after Whisper command recording
+                        try:
+                            recorder.stop()
+                            recorder.start()
+                        except Exception:
+                            pass
+                        
                         print(".\n\033[1;37m" + "=" * 65)
                         print(f">>> System Re-initialized: \033[1;33m{get_time()} \033[1;37mALEXA is Ready <<<")
                         print("=" * 65 + "\033[0m")
