@@ -12,13 +12,28 @@ required_vars = ["WIIM_IP", "TV_IP", "TV_MAC", "LOX_IP", "LOX_UDP_PORT", "LOX_US
                  "SERVER_UDP_PORT", "BEEP_DETECTED", "BEEP_START", "BEEP_END", "SINK_VOL", "MIC_VOL",
                  "THRESHOLD_LOW", "THRESHOLD_HIGH", "FUZZY_SCORE"]
 ALEXA_MUTED = False
+CURRENT_SINK_VOL: float | None = None
+
+
+def pct_to_linear_vol(pct: int) -> float:
+    """Converts perceived loudness % (25, 50, 75, 100) to PipeWire cubic scale (0.63, 0.794, 0.909, 1.0)."""
+    clamped = max(0, min(100, pct))
+    return round((clamped / 100.0) ** (1 / 3), 3)
+
+
+def linear_to_loxone_pct(vol: float) -> int:
+    """Snaps linear volume (0.0-1.0) to nearest Loxone slider step (25, 50, 75, 100)."""
+    cubic_pct = (vol ** 3) * 100
+    steps = [25, 50, 75, 100]
+    return min(steps, key=lambda s: abs(s - cubic_pct))
+
 
 def check_udp_port_available() -> bool:
     """Verifies that the server UDP port is free before starting another instance."""
     cfg = get_config()
     ip_binding = cfg.get("IP_BINDING", "0.0.0.0")
     server_port = int(cfg.get("SERVER_UDP_PORT", 5005))
-    
+
     test_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         test_sock.bind((ip_binding, server_port))
@@ -37,14 +52,18 @@ def check_udp_port_available() -> bool:
         raise e
 
 # Fast, non-blocking check to verify WAN connectivity.
+
+
 def is_online(host="8.8.8.8", port=53, timeout=0.4) -> bool:
     try:
         with socket.create_connection((host, port), timeout=timeout):
             return True
     except OSError:
         return False
-    
+
 # Parses /proc/asound/cards to find the dynamic integer card index for Jabra.
+
+
 def get_jabra_alsa_card() -> str:
     try:
         with open("/proc/asound/cards", "r") as f:
@@ -58,10 +77,12 @@ def get_jabra_alsa_card() -> str:
     return "1"  # Default fallback index
 
 # Dynamically finds the PulseAudio/PipeWire input source for Jabra mic.
+
+
 def get_jabra_source_name() -> str | None:
     try:
         result = subprocess.run(["pactl", "list", "short", "sources"],
-                                 capture_output=True,text=True,check=True)
+                                capture_output=True, text=True, check=True)
         for line in result.stdout.splitlines():
             line_lower = line.lower()
             if "alsa_input" in line_lower and "jabra" in line_lower and "monitor" not in line_lower:
@@ -73,22 +94,31 @@ def get_jabra_source_name() -> str | None:
     return None
 
 # Dynamically locks Jabra speaker/mic volumes using a volume pulse to override physical HW button offsets.
-def enforce_jabra_volumes(sink_name: str | None = None,sink_volume: float | None = None,mic_volume: float | None = None):
-    sink_volume = sink_volume if sink_volume is not None else float(os.getenv("SINK_VOL", "0.9"))
+
+
+def enforce_jabra_volumes(sink_name: str | None = None,
+                          sink_volume: float | None = None,
+                          mic_volume: float | None = None,
+                          usb_delay: float = 2.0):
+    # sink_volume = sink_volume if sink_volume is not None else float(os.getenv("SINK_VOL", "0.9"))
+    if sink_volume is None:
+        sink_volume = CURRENT_SINK_VOL if CURRENT_SINK_VOL is not None else float(os.getenv("SINK_VOL", "0.68"))
     mic_volume = mic_volume if mic_volume is not None else float(os.getenv("MIC_VOL", "1.0"))
     try:
-        time.sleep(2)  # Brief pause for USB re-enumeration
+        if usb_delay > 0:
+            time.sleep(usb_delay)  # Brief pause for USB re-enumeration on boot/wake
         if sink_name and "jabra" in sink_name.lower():
             # 1. Derive base card name
             card_name = sink_name.replace("alsa_output.", "alsa_card.")
-            if "." in card_name: card_name = card_name.rsplit(".", 1)[0]
+            if "." in card_name:
+                card_name = card_name.rsplit(".", 1)[0]
             # 2. Enforce Duplex Profile (Speaker + Mic active)
             subprocess.run(["pactl", "set-card-profile", card_name, "output:analog-stereo+input:mono-fallback"],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             # 3. Always un-mute and max out ALSA Hardware Capture (Headset) on Jabra card
             alsa_card_num = get_jabra_alsa_card()
             subprocess.run(["amixer", "-c", alsa_card_num, "sset", "Headset", "100%", "unmute"],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             # 4. SPEAKER VOLUME KICK & LOCK
             subprocess.run(["pactl", "set-sink-volume", sink_name, "10%"], check=False)
             time.sleep(0.1)
@@ -109,19 +139,23 @@ def enforce_jabra_volumes(sink_name: str | None = None,sink_volume: float | None
             print(f"🔊 Default audio volumes set: Sink {to_cubic_pct(sink_volume)}, Mic {to_cubic_pct(mic_volume)}")
     except Exception as e:
         print(f"⚠️ Could not enforce audio volumes: {e}")
-                               
+
 # Checks if Jabra is explicitly requested via environment variable.
+
+
 def is_jabra_requested() -> bool:
     return os.getenv("ALEXA_USE_JABRA", "0").lower() in ("1", "true", "yes")
 
 # Dynamically finds the PulseAudio/PipeWire sink name for the Jabra speaker.
+
+
 def get_jabra_sink_name() -> str | None:
     try:
-        result = subprocess.run(["pactl", "list", "short", "sinks"],capture_output=True,text=True,check=True)
+        result = subprocess.run(["pactl", "list", "short", "sinks"], capture_output=True, text=True, check=True)
         for line in result.stdout.splitlines():
             line_lower = line.lower()
             if "jabra" in line_lower and "monitor" not in line_lower:
-                parts = line.split() # pactl output format: ID <sink_name> driver sample_spec state
+                parts = line.split()  # pactl output format: ID <sink_name> driver sample_spec state
                 if len(parts) >= 2:
                     return parts[1]  # Returns active sink name dynamically
     except Exception as e:
@@ -129,28 +163,38 @@ def get_jabra_sink_name() -> str | None:
     return None
 
 # Configures audio output sink for TTS / audio clips.
-def setup_audio_output():
+
+
+def setup_audio_output(sink_volume: float | None = None, usb_delay: float = 2.0):
+    global CURRENT_SINK_VOL
+    if sink_volume is not None:
+        CURRENT_SINK_VOL = sink_volume
+    elif CURRENT_SINK_VOL is None:
+        CURRENT_SINK_VOL = float(os.getenv("SINK_VOL", "0.68"))
+
     if is_jabra_requested():
         jabra_sink = get_jabra_sink_name()
         if jabra_sink:
             print(f"🔊 Output Mode: Dedicated Jabra Speaker ({jabra_sink})")
             os.environ["PIPEWIRE_NODE"] = jabra_sink
             os.environ["PULSE_SINK"] = jabra_sink
-            enforce_jabra_volumes(jabra_sink)
+            enforce_jabra_volumes(jabra_sink, sink_volume=CURRENT_SINK_VOL, usb_delay=usb_delay)
         else:
             # Fallback if ALEXA_USE_JABRA=1 but device is unplugged / missing
             print("⚠️ Jabra requested (ALEXA_USE_JABRA=1), but device not found! Falling back to System Default.")
             os.environ.pop("PIPEWIRE_NODE", None)
             os.environ.pop("PULSE_SINK", None)
-            enforce_jabra_volumes(None)
+            enforce_jabra_volumes(None, sink_volume=CURRENT_SINK_VOL, usb_delay=usb_delay)
     else:
         print("🔊 Output Mode: System Default Speaker")
         os.environ.pop("PIPEWIRE_NODE", None)
         os.environ.pop("PULSE_SINK", None)
-        enforce_jabra_volumes(None)
-        
+        enforce_jabra_volumes(None, sink_volume=CURRENT_SINK_VOL, usb_delay=usb_delay)
+
 # Creates PvRecorder instance automatically choosing between Jabra and Default mic.
-def create_pvrecorder(frame_length=512): # frame_length=1280 samples = 80ms chunks
+
+
+def create_pvrecorder(frame_length=512):  # frame_length=1280 samples = 80ms chunks
     mic_index = -1
     if is_jabra_requested():
         jabra_idx = mic_index
@@ -168,6 +212,7 @@ def create_pvrecorder(frame_length=512): # frame_length=1280 samples = 80ms chun
         print("🎙️ Input Mode: System Default Microphone")
     return PvRecorder(device_index=mic_index, frame_length=frame_length)
 
+
 def initialize_var():
     print("Initializing env variables...")
     if not os.path.exists(".env"):
@@ -182,15 +227,19 @@ def initialize_var():
     # Single-instance check: Exit early if background service is active
     if not check_udp_port_available():
         return False
-    
+    global CURRENT_SINK_VOL
+    CURRENT_SINK_VOL = float(os.getenv("SINK_VOL", "0.68"))
+
     # print("✅ All environment variables loaded successfully.")
     cfg = get_config()
     lox_ip = cfg.get("LOX_IP")
     lox_port = int(cfg.get("LOX_UDP_PORT", 5005))
 
     # Since ALEXA_MUTED initializes as False, immediately let Loxone know the mic is live
+    send_udp_payload("vol_50")
+    # print("📢 Boot Sync: Sent initial volume status ('vol_init') to Loxone.")
     send_udp_payload("mic_enabled", lox_ip, lox_port)
-    print("📢 Boot Sync: Sent initial microphone status ('mic_enabled') to Loxone.")
+    # print("📢 Boot Sync: Sent initial microphone status ('mic_enabled') to Loxone.")
     return True
 
 
@@ -256,10 +305,12 @@ def beep_end():
     cfg = get_config()
     subprocess.Popen(["pw-play", "-p", cfg["BEEP_END"]])
 
-def beep_detected():  
+
+def beep_detected():
     cfg = get_config()
     subprocess.Popen(["pw-play", "-p", cfg["BEEP_DETECTED"]])
-    
+
+
 def tea_timer(min, txt):
     print(f"⏱️ Tea timer started in background for {min} minutes...")
     time.sleep(min * 60)
@@ -267,9 +318,13 @@ def tea_timer(min, txt):
     speak_and_wait("caj_je_hotovy", True)
 
 
-def send_udp_payload(payload_string, ip, port):
-    # Sends a raw UDP string message
+def send_udp_payload(payload_string, ip=None, port=None):
+    # Sends a raw UDP string message (defaults to LOX_IP and LOX_UDP_PORT from .env)
     try:
+        if ip is None or port is None:
+            cfg = get_config()
+            ip = ip or cfg.get("LOX_IP")
+            port = port or int(cfg.get("LOX_UDP_PORT", 5005))
         # Create a standard Internet UDP socket
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             # Encode the text string to raw bytes and fire it over the network
@@ -302,10 +357,12 @@ def listen_for_loxone_udp():
             subprocess.run(["systemctl", "suspend"])
             time.sleep(5)
             print("🌅 System woke up from sleep (WoL / Manual)! Re-activating Alexa...")
-            setup_audio_output() # <---------------- established volume after System woke up from sleep
+            setup_audio_output()  # <---------------- established volume after System woke up from sleep
             speak_and_wait("system_je_zapnuty", True)
             ALEXA_MUTED = False
             send_udp_payload("mic_enabled", loxone_ip, loxone_port)
+            send_udp_payload("vol_init", loxone_ip, loxone_port)
+            print("📢 Boot Sync: Sent 'mic_enabled' and 'vol_init' (50%) to Loxone.")
             time.sleep(0.5)
             send_udp_payload("system_on", loxone_ip, loxone_port)
         elif command == "disable_mic":
@@ -325,8 +382,20 @@ def listen_for_loxone_udp():
             else:
                 # If unmuted, tell Loxone to set (turn on) the mic status
                 send_udp_payload("mic_enabled", loxone_ip, loxone_port)
+        elif command.startswith("vol_"):
+            try:
+                vol_percent = int(command.split("_", 1)[1])
+                new_linear_vol = pct_to_linear_vol(vol_percent)
+                print(f">>> Alexa Voice Volume: {vol_percent}% (linear {new_linear_vol}) <<<")
+                setup_audio_output(sink_volume=new_linear_vol, usb_delay=0)
+                beep_detected()
+            except (ValueError, IndexError) as e:
+                print(f"⚠️ Invalid volume UDP payload '{command}': {e}")
+
 
 _ORIG_CONNECT = socket.socket.connect
+
+
 def set_offline_mode(enabled=True):
     """
     Toggles simulated offline mode for the current Python process.
@@ -337,6 +406,7 @@ def set_offline_mode(enabled=True):
         socket.socket.connect = _ORIG_CONNECT
         # print("🌐 Offline simulator: OFF (Normal internet access restored)")
         return
+
     def guarded_connect(self, address):
         host = address[0]
         # Allow local connections (LAN and Localhost)
@@ -348,21 +418,23 @@ def set_offline_mode(enabled=True):
     print("\n")
     print(67 * "#")
     print("###  🌐 Offline simulator: ON (External WAN calls are blocked)  ###")
-    print(67 * "#","\n")
+    print(67 * "#", "\n")
 
 # Calculates PipeWire perceived cubic loudness percentage (v^3 * 100)
+
+
 def to_cubic_pct(v: float) -> str:
     return f"@ {(v ** 3) * 100:.0f}%"
+
 
 if __name__ == "__main__":
     initialize_var()
     cfg = get_config()
-    # os.environ["ALEXA_USE_JABRA"] = "0" 
+    # os.environ["ALEXA_USE_JABRA"] = "0"
     # setup_audio_output()
     # exit()
-    JABRA_SINK_NAME=get_jabra_sink_name()
-    enforce_jabra_volumes(JABRA_SINK_NAME,sink_volume=.63,mic_volume=1.0)
-
+    JABRA_SINK_NAME = get_jabra_sink_name()
+    enforce_jabra_volumes(JABRA_SINK_NAME, sink_volume=.63, mic_volume=1.0)
 
     # print(type(cfg))
     # print(cfg["TV_MAC"])
@@ -379,7 +451,7 @@ if __name__ == "__main__":
     # print(get_jabra_device_index())
     # recorder = create_pvrecorder(frame_length=1280) # openWakeWord uses 1280 (80ms)
 
-# List of PLAYBACK Hardware Devices 
+# List of PLAYBACK Hardware Devices
 # aplay -l
 #
 # get JABRA card num
@@ -387,7 +459,7 @@ if __name__ == "__main__":
 #
 # get JABRA mic & sink names
 # amixer -c $N scontrols
-# 
+#
 # get JABRA PCM volume
 # amixer -c $N sget PCM
 #
