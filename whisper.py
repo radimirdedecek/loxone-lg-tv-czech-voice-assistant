@@ -7,11 +7,12 @@ import random
 import io
 import os
 import wave
+import config
 from google.cloud import speech
 from faster_whisper import WhisperModel
 from unidecode import unidecode
 from thefuzz import fuzz
-from util import get_config, speak_and_wait, play, tea_timer, beep_start, beep_end, send_udp_payload, initialize_var, create_pvrecorder
+from util import speak_and_wait, play, tea_timer, beep_start, beep_end, send_udp_payload, create_pvrecorder
 from lg_tv import send_lg_cmd
 from wiim_amp import send_wiim_cmd
 from loxone import async_send_lox_cmd, is_voice_control_allowed, get_temperature
@@ -122,8 +123,7 @@ AUTOMATED_PROMPT = generate_initial_prompt(commands)
 
 
 def run_command(command_tuple):
-    cfg = get_config()
-    server_port = int(cfg.get("SERVER_UDP_PORT"))
+    server_port = config.SERVER_UDP_PORT
     if not command_tuple or not isinstance(command_tuple, tuple):
         print(f"❌ ERROR: command is not a valid tuple")
         return None
@@ -230,9 +230,8 @@ def record_command(recorder, duration=3):
 # Converts int16 numpy array to in-memory WAV bytes and sends to GCP Speech-to-Text.
 # Returns transcribed string on success, or None on failure/offline.
 
-os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = "serviceAccountKey.json"
-# print(GOOGLE_APPLICATION_CREDENTIALS)
-def transcribe_google_cloud(audio_data_int16):  
+
+def transcribe_google_cloud(audio_data_int16):
     try:
         # Guard against empty audio buffers
         if audio_data_int16 is None or len(audio_data_int16) == 0:
@@ -248,7 +247,7 @@ def transcribe_google_cloud(audio_data_int16):
         wav_bytes = byte_io.getvalue()
         client = speech.SpeechClient()
         audio = speech.RecognitionAudio(content=wav_bytes)
-           
+
         config = speech.RecognitionConfig(
             encoding=speech.RecognitionConfig.AudioEncoding.LINEAR16,
             sample_rate_hertz=16000,
@@ -257,7 +256,7 @@ def transcribe_google_cloud(audio_data_int16):
         )
         # Call Google API with 3.0s timeout
         response = client.recognize(config=config, audio=audio, timeout=3.0)
-        
+
         for result in response.results:
             if result.alternatives:
                 transcript = result.alternatives[0].transcript.strip()
@@ -276,21 +275,19 @@ def transcribe_google_cloud(audio_data_int16):
 
 # Verifies candidate wake-word audio using local Faster-Whisper.
 def verify_alexa_local(audio_buffer_int16) -> bool:
-    cfg = get_config()
-    FUZZY_SCORE = int(cfg.get("FUZZY_SCORE"))
     try:
         audio_data_float32 = audio_buffer_int16.astype(np.float32) / 32768.0
         # print(f"🔍 [Local Verification Input]: {audio_data_float32}")
         segments, _ = whisper_model.transcribe(
-                    audio_data_float32,
-                    language="cs",
-                    beam_size=1,
-                    best_of=1,
-                    temperature=0,
-                    repetition_penalty=1.2, # Stop Whisper from repeating words infinitely
-                    vad_filter=False,       # CRITICAL: Keep False for short 1.5s wake-word snippets!
-                    initial_prompt="Alexa, Aleksa, Aleks"  # Biases Faster-Whisper toward phonetic wake words
-                )
+            audio_data_float32,
+            language="cs",
+            beam_size=1,
+            best_of=1,
+            temperature=0,
+            repetition_penalty=1.2,  # Stop Whisper from repeating words infinitely
+            vad_filter=False,       # CRITICAL: Keep False for short 1.5s wake-word snippets!
+            initial_prompt="Alexa, Aleksa, Aleks"  # Biases Faster-Whisper toward phonetic wake words
+        )
         transcript = "".join([s.text for s in segments]).strip()
         if not transcript:
             print("🔍 [Local Stage Verification]: Empty transcript / Silence (rejected)")
@@ -304,18 +301,20 @@ def verify_alexa_local(audio_buffer_int16) -> bool:
         valid_roots = ["alexa", "aleksa", "aleks", "alecs", "alex", "alec"]
         root_matched = any(w in valid_roots for w in words) or any(any(root in w for root in valid_roots) for w in words)
         fuzzy_score = max(fuzz.ratio("alexa", clean_text), fuzz.ratio("aleksa", clean_text))
-        is_confirmed = root_matched or (fuzzy_score >= FUZZY_SCORE)
-        print(f"🔍 [Local Stage Verification]: Spoken: '{transcript}' | Clean: '{clean_text}' | Roots Matched: {root_matched} | Fuzzy: {fuzzy_score}% -> Confirmed: {is_confirmed}")
+        is_confirmed = root_matched or (fuzzy_score >= config.FUZZY_SCORE)
+        print(
+            f"🔍 [Local Stage Verification]: Spoken: '{transcript}' | Clean: '{clean_text}' | Roots Matched: {root_matched} | Fuzzy: {fuzzy_score}% -> Confirmed: {is_confirmed}")
         return is_confirmed
     except Exception as err:
         print(f"⚠️ Local Verification error: {err}")
         return False
 
+
 def whisper(use_cloud: bool | None = None):
     if not is_voice_control_allowed():
         return
     speak_and_wait("co_chces", True)
-    recorder = create_pvrecorder(frame_length=1280) # openWakeWord uses 1280 (80ms)
+    recorder = create_pvrecorder(frame_length=1280)  # openWakeWord uses 1280 (80ms)
     try:
         beep_start()
         print("Whisper Ready! Now recording...")
@@ -328,7 +327,8 @@ def whisper(use_cloud: bool | None = None):
         print("Transcribing...")
         # 🌐 FORK STEP 1: Try Online Google Cloud STT First
         full_text = ""
-        if use_cloud: full_text = transcribe_google_cloud(audio_data_int16)
+        if use_cloud:
+            full_text = transcribe_google_cloud(audio_data_int16)
         if not full_text:
             print("🏠 [Local Whisper]: Transcribing locally...")
             audio_data_float32 = audio_data_int16.astype(np.float32) / 32768.0
@@ -360,7 +360,7 @@ def whisper(use_cloud: bool | None = None):
             # print(f"🟢 Matched: {cmd_tuple} -> {cmd_tuple}")
             speak_and_wait("jasne", False)
             status = run_command(cmd_tuple)
-            # time.sleep(2) 
+            # time.sleep(2)
             if status is None:
                 speak_and_wait("error", True)
             elif status == "OK":
@@ -375,12 +375,9 @@ def whisper(use_cloud: bool | None = None):
 
 if __name__ == "__main__":
     # --- TEST ---
-    initialize_var()
     # [target_phrase, cmd] = process_smart_home_intent("avri branu")
     # [target_phrase, cmd] = process_smart_home_intent("Zauři šeluzie")
     # run_command(("cmd", "5minut"))
     # run_command(command_tuple)
     # "otevři žaluzie v kuchyni": ("lox", ("z.kuchyn", "down shade")),
     run_command(("lox", ("z.kuchyn", "down shade")))
-   
-

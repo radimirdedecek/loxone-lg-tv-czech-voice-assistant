@@ -3,16 +3,10 @@ import os
 import io
 import time
 import socket
+import config
 from pathlib import Path
-from dotenv import load_dotenv
 from gtts import gTTS
 from pvrecorder import PvRecorder
-
-required_vars = ["WIIM_IP", "TV_IP", "TV_MAC", "LOX_IP", "LOX_UDP_PORT", "LOX_USER", "LOX_PASS", "IP_BINDING",
-                 "SERVER_UDP_PORT", "BEEP_DETECTED", "BEEP_START", "BEEP_END", "SINK_VOL", "MIC_VOL",
-                 "THRESHOLD_LOW", "THRESHOLD_HIGH", "FUZZY_SCORE"]
-ALEXA_MUTED = False
-CURRENT_SINK_VOL: float | None = None
 
 
 def pct_to_linear_vol(pct: int) -> float:
@@ -30,9 +24,8 @@ def linear_to_loxone_pct(vol: float) -> int:
 
 def check_udp_port_available() -> bool:
     """Verifies that the server UDP port is free before starting another instance."""
-    cfg = get_config()
-    ip_binding = cfg.get("IP_BINDING", "0.0.0.0")
-    server_port = int(cfg.get("SERVER_UDP_PORT", 5005))
+    ip_binding = config.IP_BINDING
+    server_port = config.SERVER_UDP_PORT
 
     test_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -100,10 +93,9 @@ def enforce_jabra_volumes(sink_name: str | None = None,
                           sink_volume: float | None = None,
                           mic_volume: float | None = None,
                           usb_delay: float = 2.0):
-    # sink_volume = sink_volume if sink_volume is not None else float(os.getenv("SINK_VOL", "0.9"))
     if sink_volume is None:
-        sink_volume = CURRENT_SINK_VOL if CURRENT_SINK_VOL is not None else float(os.getenv("SINK_VOL", "0.68"))
-    mic_volume = mic_volume if mic_volume is not None else float(os.getenv("MIC_VOL", "1.0"))
+        sink_volume = config.CURRENT_SINK_VOL if config.CURRENT_SINK_VOL is not None else config.SINK_VOL
+    mic_volume = mic_volume if mic_volume is not None else config.MIC_VOL
     try:
         if usb_delay > 0:
             time.sleep(usb_delay)  # Brief pause for USB re-enumeration on boot/wake
@@ -166,11 +158,10 @@ def get_jabra_sink_name() -> str | None:
 
 
 def setup_audio_output(sink_volume: float | None = None, usb_delay: float = 2.0):
-    global CURRENT_SINK_VOL
     if sink_volume is not None:
-        CURRENT_SINK_VOL = sink_volume
-    elif CURRENT_SINK_VOL is None:
-        CURRENT_SINK_VOL = float(os.getenv("SINK_VOL", "0.68"))
+        config.CURRENT_SINK_VOL = sink_volume
+    elif config.CURRENT_SINK_VOL is None:
+        config.CURRENT_SINK_VOL = config.SINK_VOL
 
     if is_jabra_requested():
         jabra_sink = get_jabra_sink_name()
@@ -178,18 +169,18 @@ def setup_audio_output(sink_volume: float | None = None, usb_delay: float = 2.0)
             print(f"🔊 Output Mode: Dedicated Jabra Speaker ({jabra_sink})")
             os.environ["PIPEWIRE_NODE"] = jabra_sink
             os.environ["PULSE_SINK"] = jabra_sink
-            enforce_jabra_volumes(jabra_sink, sink_volume=CURRENT_SINK_VOL, usb_delay=usb_delay)
+            enforce_jabra_volumes(jabra_sink, sink_volume=config.CURRENT_SINK_VOL, usb_delay=usb_delay)
         else:
             # Fallback if ALEXA_USE_JABRA=1 but device is unplugged / missing
             print("⚠️ Jabra requested (ALEXA_USE_JABRA=1), but device not found! Falling back to System Default.")
             os.environ.pop("PIPEWIRE_NODE", None)
             os.environ.pop("PULSE_SINK", None)
-            enforce_jabra_volumes(None, sink_volume=CURRENT_SINK_VOL, usb_delay=usb_delay)
+            enforce_jabra_volumes(None, sink_volume=config.CURRENT_SINK_VOL, usb_delay=usb_delay)
     else:
         print("🔊 Output Mode: System Default Speaker")
         os.environ.pop("PIPEWIRE_NODE", None)
         os.environ.pop("PULSE_SINK", None)
-        enforce_jabra_volumes(None, sink_volume=CURRENT_SINK_VOL, usb_delay=usb_delay)
+        enforce_jabra_volumes(None, sink_volume=config.CURRENT_SINK_VOL, usb_delay=usb_delay)
 
 # Creates PvRecorder instance automatically choosing between Jabra and Default mic.
 
@@ -211,40 +202,6 @@ def create_pvrecorder(frame_length=512):  # frame_length=1280 samples = 80ms chu
     else:
         print("🎙️ Input Mode: System Default Microphone")
     return PvRecorder(device_index=mic_index, frame_length=frame_length)
-
-
-def initialize_var():
-    print("Initializing env variables...")
-    if not os.path.exists(".env"):
-        print(f"❌ ERROR: .env file not found.")
-        return False
-    load_dotenv()
-    for var_name in required_vars:
-        if os.getenv(var_name) is None:
-            print(f"❌ CRITICAL ERROR: .env file is missing variable '{var_name}'!")
-            print("App execution stopped to prevent crashes.")
-            return False
-    # Single-instance check: Exit early if background service is active
-    if not check_udp_port_available():
-        return False
-    global CURRENT_SINK_VOL
-    CURRENT_SINK_VOL = float(os.getenv("SINK_VOL", "0.68"))
-
-    # print("✅ All environment variables loaded successfully.")
-    cfg = get_config()
-    lox_ip = cfg.get("LOX_IP")
-    lox_port = int(cfg.get("LOX_UDP_PORT", 5005))
-
-    # Since ALEXA_MUTED initializes as False, immediately let Loxone know the mic is live
-    send_udp_payload("vol_50")
-    # print("📢 Boot Sync: Sent initial volume status ('vol_init') to Loxone.")
-    send_udp_payload("mic_enabled", lox_ip, lox_port)
-    # print("📢 Boot Sync: Sent initial microphone status ('mic_enabled') to Loxone.")
-    return True
-
-
-def get_config():
-    return {key: os.getenv(key) for key in required_vars}
 
 
 def play(txt):
@@ -297,18 +254,15 @@ def speak_and_wait(audio_file_name, wait):
 
 
 def beep_start():
-    cfg = get_config()
-    subprocess.Popen(["pw-play", "-p", cfg["BEEP_START"]])
+    subprocess.Popen(["pw-play", "-p", config.BEEP_START])
 
 
 def beep_end():
-    cfg = get_config()
-    subprocess.Popen(["pw-play", "-p", cfg["BEEP_END"]])
+    subprocess.Popen(["pw-play", "-p", config.BEEP_END])
 
 
 def beep_detected():
-    cfg = get_config()
-    subprocess.Popen(["pw-play", "-p", cfg["BEEP_DETECTED"]])
+    subprocess.Popen(["pw-play", "-p", config.BEEP_DETECTED])
 
 
 def tea_timer(min, txt):
@@ -322,9 +276,8 @@ def send_udp_payload(payload_string, ip=None, port=None):
     # Sends a raw UDP string message (defaults to LOX_IP and LOX_UDP_PORT from .env)
     try:
         if ip is None or port is None:
-            cfg = get_config()
-            ip = ip or cfg.get("LOX_IP")
-            port = port or int(cfg.get("LOX_UDP_PORT", 5005))
+            ip = ip or config.LOX_IP
+            port = port or config.LOX_UDP_PORT
         # Create a standard Internet UDP socket
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             # Encode the text string to raw bytes and fire it over the network
@@ -335,12 +288,10 @@ def send_udp_payload(payload_string, ip=None, port=None):
 
 
 def listen_for_loxone_udp():
-    cfg = get_config()
-    ip_binding = cfg.get("IP_BINDING", "0.0.0.0")        # "0.0.0.0" Listen on all local interfaces
-    server_port = int(cfg.get("SERVER_UDP_PORT"))  # Choose any free custom port
-    loxone_port = int(cfg.get("LOX_UDP_PORT"))
-    loxone_ip = cfg.get("LOX_IP")
-    global ALEXA_MUTED
+    ip_binding = config.IP_BINDING
+    server_port = config.SERVER_UDP_PORT
+    loxone_port = config.LOX_UDP_PORT
+    loxone_ip = config.LOX_IP
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind((ip_binding, server_port))
 
@@ -349,7 +300,7 @@ def listen_for_loxone_udp():
         data, addr = sock.recvfrom(1024)
         command = data.decode('utf-8').strip()
         if command == "sleep_ws":
-            ALEXA_MUTED = True
+            config.ALEXA_MUTED = True
             send_udp_payload("mic_disabled", loxone_ip, loxone_port)
             print("Received sleep command from Loxone! Triggering suspend...")
             speak_and_wait("vypinam_system", True)
@@ -359,24 +310,24 @@ def listen_for_loxone_udp():
             print("🌅 System woke up from sleep (WoL / Manual)! Re-activating Alexa...")
             setup_audio_output()  # <---------------- established volume after System woke up from sleep
             speak_and_wait("system_je_zapnuty", True)
-            ALEXA_MUTED = False
+            config.ALEXA_MUTED = False
             send_udp_payload("mic_enabled", loxone_ip, loxone_port)
             send_udp_payload("vol_init", loxone_ip, loxone_port)
             print("📢 Boot Sync: Sent 'mic_enabled' and 'vol_init' (50%) to Loxone.")
             time.sleep(0.5)
             send_udp_payload("system_on", loxone_ip, loxone_port)
         elif command == "disable_mic":
-            ALEXA_MUTED = True
+            config.ALEXA_MUTED = True
             send_udp_payload("mic_disabled", loxone_ip, loxone_port)
             print("🛑 Alexa Voice Engine MUTED")
             speak_and_wait("mikrofon_vypnut", True)
         elif command == "enable_mic":
-            ALEXA_MUTED = False
+            config.ALEXA_MUTED = False
             print("🟢 Alexa Voice Engine ACTIVE")
             speak_and_wait("mikrofon_zapnut", True)
         elif command == "mic_status":
             # Check the real variable state in memory
-            if ALEXA_MUTED:
+            if config.ALEXA_MUTED:
                 # If muted, tell Loxone to reset (turn off) the mic status
                 send_udp_payload("mic_disabled", loxone_ip, loxone_port)
             else:
@@ -428,17 +379,11 @@ def to_cubic_pct(v: float) -> str:
 
 
 if __name__ == "__main__":
-    initialize_var()
-    cfg = get_config()
-    # os.environ["ALEXA_USE_JABRA"] = "0"
     # setup_audio_output()
     # exit()
     JABRA_SINK_NAME = get_jabra_sink_name()
     enforce_jabra_volumes(JABRA_SINK_NAME, sink_volume=.63, mic_volume=1.0)
 
-    # print(type(cfg))
-    # print(cfg["TV_MAC"])
-    # print(cfg["LOX_USER"])
     # tea_timer(1)
     # beep_start()
     # beep_end()
@@ -446,7 +391,7 @@ if __name__ == "__main__":
     # send_udp_payload("mic_enabled")
     # import util
     # util.set_offline_mode(True)
-    # send_udp_payload("mic_enabled", cfg["LOX_IP"], int(cfg.get("LOX_UDP_PORT", 5005)))
+    # send_udp_payload("mic_enabled", config.LOX_IP, config.LOX_UDP_PORT)
     # tea_timer(3, "minuty")
     # print(get_jabra_device_index())
     # recorder = create_pvrecorder(frame_length=1280) # openWakeWord uses 1280 (80ms)

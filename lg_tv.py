@@ -1,22 +1,21 @@
 import json
 import os
 import time
+import config
 from pywebostv.connection import WebOSClient
 from pywebostv.controls import SystemControl, MediaControl, TvControl
 from wakeonlan import send_magic_packet
-from util import get_config, initialize_var
 
 
 def send_lg_cmd(cmd):  # +,-,off,on,mute on, mute off,1,2,3,...
-    cfg = get_config()
     TOKEN_FILE = "tv_token.json"
     VOLUME_STEP = 10
     VOLUME_PAUSE = 0.5
     if cmd == "on":
-        send_magic_packet(cfg["TV_MAC"])
+        send_magic_packet(config.TV_MAC)
         print(f"send_magic_packet to turn TV ON")
         return "OK"
-    client = WebOSClient(cfg["TV_IP"])
+    client = WebOSClient(config.TV_IP)
     try:
         client.connect()
     except Exception as e:
@@ -81,7 +80,6 @@ def send_lg_cmd(cmd):  # +,-,off,on,mute on, mute off,1,2,3,...
 
 if __name__ == "__main__":
     # Testing +,-,off,on,mute on, mute off,1,2,3,...
-    initialize_var()
     # send_lg_cmd("off")
     # send_lg_cmd("mute on")
     # time.sleep(0.5)
@@ -90,5 +88,4 @@ if __name__ == "__main__":
     # print("1.")
     # send_lg_cmd("1")
     # print("2.")
-    cfg = get_config()
-    send_magic_packet(cfg["TV_MAC"])
+    send_magic_packet(config.TV_MAC)

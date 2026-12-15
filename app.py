@@ -4,6 +4,7 @@ import numpy as np
 import time
 import warnings
 import threading
+import config
 from openwakeword.model import Model
 from pathlib import Path
 from whisper import whisper, speak_and_wait, verify_alexa_local
@@ -28,8 +29,6 @@ MODEL_DIR = BASE_DIR / "oww_models"
 MODEL_DIR.mkdir(exist_ok=True)
 MODEL_PATH = str(MODEL_DIR / "alexa.onnx")
 MAX_CONSECUTIVE_ERRORS = 5
-THRESHOLD_LOW = float(os.getenv("THRESHOLD_LOW", "0.62"))
-THRESHOLD_HIGH = float(os.getenv("THRESHOLD_HIGH", "0.95"))
 NET_CHECK_INTERVAL = 45  # Re-check internet every 45 seconds
 
 
@@ -51,8 +50,12 @@ def get_time():
 
 
 def main():
-    if not util.initialize_var():
+    # Single-instance check: Exit early if background service is active
+    if not util.check_udp_port_available():
         return
+    # Since ALEXA_MUTED initializes as False, immediately let Loxone know the mic is live
+    util.send_udp_payload("vol_50")
+    util.send_udp_payload("mic_enabled")
     util.setup_audio_output()
     download_alexa_model()
     if not os.path.exists(MODEL_PATH):
@@ -101,14 +104,14 @@ def main():
                     consecutive_errors = 0
                     chunk_np = np.array(pcm, dtype=np.int16)
                     audio_ring_buffer.append(chunk_np)
-                    if util.ALEXA_MUTED:
+                    if config.ALEXA_MUTED:
                         time.sleep(0.5)
                         continue  # Skip processing entirely if Loxone turned us off!
                     prediction = model.predict(chunk_np)  # Predict directly on the freshly read chunk
                     prob = prediction["alexa"]
                 else:
                     continue
-                if prob >= THRESHOLD_LOW:               # changed from 0.85 -> 0.82
+                if prob >= config.THRESHOLD_LOW:               # changed from 0.85 -> 0.82
                     consecutive_matches += 1        # new adjusting sensitivity
                 else:                               # Instead of consecutive_matches = 0, decay slowly!
                     consecutive_matches = max(0, consecutive_matches - 1)     # new decay
@@ -116,8 +119,8 @@ def main():
                     util.beep_detected()  # <<=== xxx FOR: wake word sensitivity testing xxx
                     consecutive_matches = 0
                     should_trigger = False
-                    if prob >= THRESHOLD_HIGH:
-                        print(f"DETECTED: ALEXA - High confidence, Bypassing Local Verification ({prob:.2f} >= {THRESHOLD_HIGH}) ...")
+                    if prob >= config.THRESHOLD_HIGH:
+                        print(f"DETECTED: ALEXA - High confidence, Bypassing Local Verification ({prob:.2f} >= {config.THRESHOLD_HIGH}) ...")
                         should_trigger = True
                     else:
                         if len(audio_ring_buffer) > 0:
@@ -174,7 +177,7 @@ def main():
             #     continue  # Keeps the loop alive no matter what
             except Exception as e:
                 consecutive_errors += 1
-                print(f"⚠️ Internal engine hiccup: Failed to read from device. ({consecutive_errors}/{MAX_CONSECUTIVE_ERRORS})")
+                print(f"⚠️ Internal engine hiccup: {e} ({consecutive_errors}/{MAX_CONSECUTIVE_ERRORS})")
 
                 if consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
                     print("🔄 USB/PipeWire stream disconnected. Auto-recovering PvRecorder stack...")

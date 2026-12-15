@@ -1,15 +1,15 @@
 import requests
 import asyncio
 import xml.etree.ElementTree as ET
+import config
 from requests.auth import HTTPBasicAuth
-from util import get_config, initialize_var, play, speak_and_wait
+from util import play, speak_and_wait
 
 
 def get_response(target, str):
-    cfg = get_config()
     return requests.get(
-        f"http://{cfg["LOX_IP"]}/dev/sps/io/{target}/{str}",
-        auth=HTTPBasicAuth(cfg["LOX_USER"], cfg["LOX_PASS"]),
+        f"http://{config.LOX_IP}/dev/sps/io/{target}/{str}",
+        auth=HTTPBasicAuth(config.LOX_USER, config.LOX_PASS),
         timeout=2,
     )
 
@@ -79,7 +79,7 @@ async def async_send_lox_cmd(targets, actions):
                 except Exception as e:
                     print(f"❌ Shading command failed for {target}: {e}")
                 continue
-            
+
             # CASE B: Blinds are open or partially up (< 1.0)
             try:
                 response = get_response(target, "down")
@@ -128,7 +128,6 @@ async def async_send_lox_cmd(targets, actions):
 
 
 if __name__ == "__main__":
-    initialize_var()
     # Test SHADINGll
     # send_lox_cmd("z.kuchyn", "down")
     # send_lox_cmd("z.kuchyn", "shade")
