@@ -54,7 +54,7 @@ def main():
     if not util.check_udp_port_available():
         return
     # Since ALEXA_MUTED initializes as False, immediately let Loxone know the mic is live
-    util.send_udp_payload("vol_50")
+    util.send_udp_payload(f"vol_{config.DEFAULT_VOLUME}")
     util.send_udp_payload("mic_enabled")
     util.setup_audio_output()
     download_alexa_model()
@@ -116,7 +116,7 @@ def main():
                 else:                               # Instead of consecutive_matches = 0, decay slowly!
                     consecutive_matches = max(0, consecutive_matches - 1)     # new decay
                 if consecutive_matches >= REQUIRED_CONSECUTIVE_FRAMES:        # new adjusting sensitivity
-                    util.beep_detected()  # <<=== xxx FOR: wake word sensitivity testing xxx
+                    util.beep_detected()  # <<===  FOR: wake word sensitivity testing xxx
                     consecutive_matches = 0
                     should_trigger = False
                     if prob >= config.THRESHOLD_HIGH:
@@ -142,7 +142,7 @@ def main():
                         pass
 
                     if should_trigger:
-                        audio_ring_buffer.clear()     # 4.9.26 xxxx MOZNA TAKY ZRUSIT xxxx
+                        audio_ring_buffer.clear()     # 4.9.26  MOZNA TAKY ZRUSIT xxx
                         whisper(USE_CLOUD_VERIFY)
                         # Reset openWakeWord model state
                         model = Model(wakeword_model_paths=[MODEL_PATH])

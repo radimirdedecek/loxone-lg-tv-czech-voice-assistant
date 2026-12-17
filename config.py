@@ -44,11 +44,17 @@ BEEP_END = os.getenv("BEEP_END")
 THRESHOLD_LOW = float(os.getenv("THRESHOLD_LOW", "0.62"))
 THRESHOLD_HIGH = float(os.getenv("THRESHOLD_HIGH", "0.98"))
 FUZZY_SCORE = int(os.getenv("FUZZY_SCORE", "60"))
-MIC_VOL = float(os.getenv("MIC_VOL", "1.0"))
+MIC_VOL = int(os.getenv("MIC_VOL", "100"))
+
+LOXONE_TO_SINK_VOL = {
+    25: 50,   # Exact 9 o'clock        (3 LEDs)
+    50: 69,   # Exact 6 o'clock middle (6 LEDs)
+    75: 75,   # Exact 3 o'clock        (9 LEDs)
+    100: 100  # Full volume           (12 LEDs)
+}
 
 # --- SHARED RUNTIME STATE (Live across all modules!) ---
 ALEXA_MUTED = False
-# CURRENT_SINK_VOL: float | None = None
-CURRENT_SINK_VOL = float(os.getenv("SINK_VOL", "0.794"))
-
+DEFAULT_VOLUME = 50
+CURRENT_VOLUME = DEFAULT_VOLUME   # set to DEFAULT_VOLUME after volume start
 os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = "serviceAccountKey.json"

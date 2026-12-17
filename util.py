@@ -9,19 +9,6 @@ from gtts import gTTS
 from pvrecorder import PvRecorder
 
 
-def pct_to_linear_vol(pct: int) -> float:
-    """Converts perceived loudness % (25, 50, 75, 100) to PipeWire cubic scale (0.63, 0.794, 0.909, 1.0)."""
-    clamped = max(0, min(100, pct))
-    return round((clamped / 100.0) ** (1 / 3), 3)
-
-
-def linear_to_loxone_pct(vol: float) -> int:
-    """Snaps linear volume (0.0-1.0) to nearest Loxone slider step (25, 50, 75, 100)."""
-    cubic_pct = (vol ** 3) * 100
-    steps = [25, 50, 75, 100]
-    return min(steps, key=lambda s: abs(s - cubic_pct))
-
-
 def check_udp_port_available() -> bool:
     """Verifies that the server UDP port is free before starting another instance."""
     ip_binding = config.IP_BINDING
@@ -90,12 +77,15 @@ def get_jabra_source_name() -> str | None:
 
 
 def enforce_jabra_volumes(sink_name: str | None = None,
-                          sink_volume: float | None = None,
-                          mic_volume: float | None = None,
+                          vol_percent: int | None = None,
+                          mic_volume: int | None = None,
                           usb_delay: float = 2.0):
-    if sink_volume is None:
-        sink_volume = config.CURRENT_SINK_VOL if config.CURRENT_SINK_VOL is not None else config.SINK_VOL
-    mic_volume = mic_volume if mic_volume is not None else config.MIC_VOL
+    if vol_percent in config.LOXONE_TO_SINK_VOL.keys():
+        sink_volume = config.LOXONE_TO_SINK_VOL[vol_percent]
+    else:
+        sink_volume = config.LOXONE_TO_SINK_VOL[config.DEFAULT_VOLUME]
+    mic_volume = mic_volume if mic_volume is not None else config.MIC_VOL  # xxxx
+
     try:
         if usb_delay > 0:
             time.sleep(usb_delay)  # Brief pause for USB re-enumeration on boot/wake
@@ -107,28 +97,29 @@ def enforce_jabra_volumes(sink_name: str | None = None,
             # 2. Enforce Duplex Profile (Speaker + Mic active)
             subprocess.run(["pactl", "set-card-profile", card_name, "output:analog-stereo+input:mono-fallback"],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
             # 3. Always un-mute and max out ALSA Hardware Capture (Headset) on Jabra card
             alsa_card_num = get_jabra_alsa_card()
             subprocess.run(["amixer", "-c", alsa_card_num, "sset", "Headset", "100%", "unmute"],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-            # 4. SPEAKER VOLUME KICK & LOCK
+            # 4. SPEAKER VOLUME KICK & LOCK (already an int 0-100)
             subprocess.run(["pactl", "set-sink-volume", sink_name, "10%"], check=False)
             time.sleep(0.1)
-            subprocess.run(["pactl", "set-sink-volume", sink_name, f"{int(sink_volume * 100)}%"], check=False)
-            # 5. MICROPHONE VOLUME KICK & LOCK
+            subprocess.run(["pactl", "set-sink-volume", sink_name, f"{sink_volume}%"], check=False)
+            # 5. MICROPHONE VOLUME KICK & LOCK (already an int 0-100)
             jabra_source = get_jabra_source_name()
             if jabra_source:
                 subprocess.run(["pactl", "set-source-volume", jabra_source, "10%"], check=False)
                 time.sleep(0.1)
-                subprocess.run(["pactl", "set-source-volume", jabra_source, f"{int(mic_volume * 100)}%"], check=False)
-                print(f"🔊 Jabra hardware sync complete: Sink {to_cubic_pct(sink_volume)}, Mic {to_cubic_pct(mic_volume)}")
+                subprocess.run(["pactl", "set-source-volume", jabra_source, f"{mic_volume}%"], check=False)
+                print(f"🔊 Jabra hardware sync complete: Sink {vol_percent}% | Mic {mic_volume}%")
             else:
-                print(f"🔊 Jabra hardware sync complete: Sink {to_cubic_pct(sink_volume)} | ⚠️ Mic source not found")
+                print(f"🔊 Jabra hardware sync complete: Sink {vol_percent}% | ⚠️ Mic source not found")
         else:
             # Fallback for default workstation sound card when Jabra mode is disabled
-            subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", str(sink_volume)], check=False)
-            subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SOURCE@", str(mic_volume)], check=False)
-            print(f"🔊 Default audio volumes set: Sink {to_cubic_pct(sink_volume)}, Mic {to_cubic_pct(mic_volume)}")
+            subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{sink_volume / 100.0:.2f}"], check=False)
+            subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SOURCE@", f"{mic_volume / 100.0:.2f}"], check=False)
+            print(f"🔊 Default audio volumes set: Sink {vol_percent}% | Mic {mic_volume}%")
     except Exception as e:
         print(f"⚠️ Could not enforce audio volumes: {e}")
 
@@ -157,30 +148,29 @@ def get_jabra_sink_name() -> str | None:
 # Configures audio output sink for TTS / audio clips.
 
 
-def setup_audio_output(sink_volume: float | None = None, usb_delay: float = 2.0):
-    if sink_volume is not None:
-        config.CURRENT_SINK_VOL = sink_volume
-    elif config.CURRENT_SINK_VOL is None:
-        config.CURRENT_SINK_VOL = config.SINK_VOL
+def setup_audio_output(vol_percent: int | None = None, usb_delay: float = 2.0):
+    if vol_percent is not None:
+        config.CURRENT_VOLUME = vol_percent
 
     if is_jabra_requested():
         jabra_sink = get_jabra_sink_name()
         if jabra_sink:
-            print(f"🔊 Output Mode: Dedicated Jabra Speaker ({jabra_sink})")
+            # print(f"🔊 Output Mode: Dedicated Jabra Speaker ({jabra_sink})")
+            print(f"🔊 Output Mode: Dedicated Jabra Speaker")
             os.environ["PIPEWIRE_NODE"] = jabra_sink
             os.environ["PULSE_SINK"] = jabra_sink
-            enforce_jabra_volumes(jabra_sink, sink_volume=config.CURRENT_SINK_VOL, usb_delay=usb_delay)
+            enforce_jabra_volumes(jabra_sink, vol_percent=config.CURRENT_VOLUME, usb_delay=usb_delay)
         else:
             # Fallback if ALEXA_USE_JABRA=1 but device is unplugged / missing
             print("⚠️ Jabra requested (ALEXA_USE_JABRA=1), but device not found! Falling back to System Default.")
             os.environ.pop("PIPEWIRE_NODE", None)
             os.environ.pop("PULSE_SINK", None)
-            enforce_jabra_volumes(None, sink_volume=config.CURRENT_SINK_VOL, usb_delay=usb_delay)
+            enforce_jabra_volumes(None, vol_percent=config.CURRENT_VOLUME, usb_delay=usb_delay)
     else:
         print("🔊 Output Mode: System Default Speaker")
         os.environ.pop("PIPEWIRE_NODE", None)
         os.environ.pop("PULSE_SINK", None)
-        enforce_jabra_volumes(None, sink_volume=config.CURRENT_SINK_VOL, usb_delay=usb_delay)
+        enforce_jabra_volumes(None, vol_percent=config.CURRENT_VOLUME, usb_delay=usb_delay)
 
 # Creates PvRecorder instance automatically choosing between Jabra and Default mic.
 
@@ -299,31 +289,33 @@ def listen_for_loxone_udp():
     while True:
         data, addr = sock.recvfrom(1024)
         command = data.decode('utf-8').strip()
+        print(f"👽 UDP get from ({loxone_ip}:{loxone_port}) -> '{command}'")
         if command == "sleep_ws":
             config.ALEXA_MUTED = True
             send_udp_payload("mic_disabled", loxone_ip, loxone_port)
-            print("Received sleep command from Loxone! Triggering suspend...")
+            print("👽 Received sleep command from Loxone! Triggering suspend...")
             speak_and_wait("vypinam_system", True)
             time.sleep(2)
             subprocess.run(["systemctl", "suspend"])
             time.sleep(5)
             print("🌅 System woke up from sleep (WoL / Manual)! Re-activating Alexa...")
-            setup_audio_output()  # <---------------- established volume after System woke up from sleep
+            config.CURRENT_VOLUME = config.DEFAULT_VOLUME
+            setup_audio_output(config.CURRENT_VOLUME)  # <------ established DEFAULT_VOLUME (50%) after System woke up from sleep
             speak_and_wait("system_je_zapnuty", True)
             config.ALEXA_MUTED = False
             send_udp_payload("mic_enabled", loxone_ip, loxone_port)
-            send_udp_payload("vol_init", loxone_ip, loxone_port)
-            print("📢 Boot Sync: Sent 'mic_enabled' and 'vol_init' (50%) to Loxone.")
+            send_udp_payload(f"vol_{config.DEFAULT_VOLUME}")  # xxx  otestovat !!!
+            # print(f"📢 Boot Sync: Sent 'mic_enabled' and 'vol_init' {config.DEFAULT_VOLUME}% to Loxone.")
             time.sleep(0.5)
             send_udp_payload("system_on", loxone_ip, loxone_port)
         elif command == "disable_mic":
             config.ALEXA_MUTED = True
             send_udp_payload("mic_disabled", loxone_ip, loxone_port)
-            print("🛑 Alexa Voice Engine MUTED")
+            # print("🛑 Alexa Voice Engine MUTED")
             speak_and_wait("mikrofon_vypnut", True)
         elif command == "enable_mic":
             config.ALEXA_MUTED = False
-            print("🟢 Alexa Voice Engine ACTIVE")
+            # print("🟢 Alexa Voice Engine ACTIVE")
             speak_and_wait("mikrofon_zapnut", True)
         elif command == "mic_status":
             # Check the real variable state in memory
@@ -335,10 +327,16 @@ def listen_for_loxone_udp():
                 send_udp_payload("mic_enabled", loxone_ip, loxone_port)
         elif command.startswith("vol_"):
             try:
-                vol_percent = int(command.split("_", 1)[1])
-                new_linear_vol = pct_to_linear_vol(vol_percent)
-                print(f">>> Alexa Voice Volume: {vol_percent}% (linear {new_linear_vol}) <<<")
-                setup_audio_output(sink_volume=new_linear_vol, usb_delay=0)
+                requested_vol = int(command.split("_", 1)[1])
+                if not requested_vol in config.LOXONE_TO_SINK_VOL:
+                    print(f"⚠️ Unexpected volume '{requested_vol}%' — falling back to default {config.DEFAULT_VOLUME}%.")
+                    target_vol = config.DEFAULT_VOLUME
+                else:
+                    target_vol = requested_vol
+                print(f"👽 Alexa Voice Volume: {target_vol}%")
+                if target_vol != requested_vol:
+                    send_udp_payload(f"vol_{target_vol}")
+                setup_audio_output(vol_percent=target_vol, usb_delay=0)
                 beep_detected()
             except (ValueError, IndexError) as e:
                 print(f"⚠️ Invalid volume UDP payload '{command}': {e}")
@@ -371,18 +369,10 @@ def set_offline_mode(enabled=True):
     print("###  🌐 Offline simulator: ON (External WAN calls are blocked)  ###")
     print(67 * "#", "\n")
 
-# Calculates PipeWire perceived cubic loudness percentage (v^3 * 100)
-
-
-def to_cubic_pct(v: float) -> str:
-    return f"@ {(v ** 3) * 100:.0f}%"
-
 
 if __name__ == "__main__":
-    # setup_audio_output()
     # exit()
     JABRA_SINK_NAME = get_jabra_sink_name()
-    enforce_jabra_volumes(JABRA_SINK_NAME, sink_volume=.63, mic_volume=1.0)
 
     # tea_timer(1)
     # beep_start()
@@ -408,8 +398,8 @@ if __name__ == "__main__":
 # get JABRA PCM volume
 # amixer -c $N sget PCM
 #
-# change JABRA PCM volume to 50%
-# amixer -c $N sset PCM 50%
+# change JABRA PCM volume to 70%
+# amixer -c $N sset PCM 70%
 #
 # wpctl status
 # wpctl set-volume 53 0.9
